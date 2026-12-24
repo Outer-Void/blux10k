@@ -112,6 +112,43 @@ class ReadOnly(unittest.TestCase):
             self.assertEqual({e["entry"] for e in doc["dotfiles"]}, {".bashrc", ".gitconfig", ".p10k.zsh", ".profile", ".zshrc"})
             self.assertTrue(all(e["state"] == "missing" for e in doc["dotfiles"]))
 
+    def test_verify_fails_when_managed_dotfiles_are_missing(self) -> None:
+        """F124 (OV-54; 2026-12-24 audit): verify exited 0 with every managed dotfile missing."""
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = self.run_cli("verify", "--json", home=Path(tmp))
+            doc = json.loads(proc.stdout)
+            self.assertEqual(proc.returncode, 1, proc.stdout)
+            self.assertFalse(doc["verified"])
+            self.assertEqual({d["entry"] for d in doc["dotfiles"] if d["status"] == "FAIL"},
+                             {".bashrc", ".gitconfig", ".p10k.zsh", ".profile", ".zshrc"})
+
+    def test_verify_fails_on_unmanaged_or_broken_entries_and_passes_when_linked(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            for src in (REPO / "dotfiles").iterdir():
+                (home / src.name).symlink_to(src)
+            tools_ok = all(c["status"] != "FAIL" for c in json.loads(self.run_cli("verify", "--json", home=home).stdout)["checks"])
+            proc = self.run_cli("verify", "--json", home=home)
+            self.assertEqual(proc.returncode, 0 if tools_ok else 1, proc.stdout)
+            self.assertTrue(all(d["status"] == "PASS" for d in json.loads(proc.stdout)["dotfiles"]))
+            (home / ".zshrc").unlink()
+            (home / ".zshrc").write_text("# mine\n")
+            (home / ".profile").unlink()
+            (home / ".profile").symlink_to(home / "gone")
+            proc = self.run_cli("verify", "--json", home=home)
+            states = {d["entry"]: (d["state"], d["status"]) for d in json.loads(proc.stdout)["dotfiles"]}
+            self.assertEqual(proc.returncode, 1)
+            self.assertEqual(states[".zshrc"], ("present (not linked to blux10k)", "FAIL"))
+            self.assertEqual(states[".profile"], ("broken link", "FAIL"))
+            self.assertEqual((home / ".zshrc").read_text(), "# mine\n")  # still read-only
+
+    def test_doctor_reports_dotfiles_without_failing_on_them(self) -> None:
+        """doctor and report are diagnostics: dotfile state is shown, and only tool checks decide health."""
+        with tempfile.TemporaryDirectory() as tmp:
+            doc = json.loads(self.run_cli("report", "--json", home=Path(tmp)).stdout)
+            self.assertEqual(doc["healthy"], not any(c["status"] == "FAIL" for c in doc["checks"]))
+            self.assertIn("dotfiles_informational", doc)
+
     def test_usage_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             self.assertEqual(self.run_cli(home=Path(tmp)).returncode, 2)

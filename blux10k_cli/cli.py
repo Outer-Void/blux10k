@@ -3,9 +3,9 @@
     blux10k detect                 host facts (OS, arch, libc, Termux, PRoot, container)
     blux10k inventory              toolchain inventory with versions
     blux10k check GROUP...         python | node | jdk | gradle | android | termux | docker | git
-    blux10k verify                 managed dotfiles + required tools, read-only
+    blux10k verify                 strict: every managed dotfile linked + required tools, read-only
     blux10k report                 everything above as one diagnostic report
-    blux10k doctor                 the report's verdict (exit 0 healthy, 1 problems)
+    blux10k doctor                 the report's verdict on tools (exit 0 healthy, 1 problems); dotfiles shown only
     blux10k bootstrap [--apply]    show the bootstrap plan; run it only with --apply
 
 Every command takes --json. Nothing changes the environment except `bootstrap --apply`.
@@ -89,17 +89,24 @@ def checks(groups: list[str], inv: dict[str, dict[str, Any]], host: probe.Host, 
 
 
 def dotfiles_status(home: Path) -> list[dict[str, str]]:
-    """Read-only view of the managed dotfiles (the same entries scripts/link.sh manages)."""
+    """Read-only view of the managed dotfiles (the same entries scripts/link.sh manages).
+
+    `status` is the strict verdict `verify` uses: only an entry linked to this repository's copy passes.
+    """
     out = []
     for src in sorted((REPO / "dotfiles").iterdir()):
         dest = home / src.name
         if dest.is_symlink() and dest.resolve() == src.resolve():
             state = "linked"
+        elif dest.is_symlink() and not dest.exists():
+            state = "broken link"
+        elif dest.is_symlink():
+            state = "linked elsewhere"
         elif dest.exists():
             state = "present (not linked to blux10k)"
         else:
             state = "missing"
-        out.append({"entry": src.name, "state": state})
+        out.append({"entry": src.name, "state": state, "status": "PASS" if state == "linked" else "FAIL"})
     return out
 
 
@@ -118,6 +125,8 @@ def report(groups: list[str] | None = None) -> dict[str, Any]:
     return {
         "contract": "blux10k.report", "blux10k_version": __version__, "host": host.to_dict(), "inventory": inv,
         "android_sdk": sdk, "checks": results, "dotfiles": dotfiles_status(Path.home()),
+        # Diagnostics only: dotfile state is reported here and checked strictly by `verify` (F124).
+        "dotfiles_informational": True,
         "healthy": not any(c["status"] == "FAIL" for c in results),
     }
 
@@ -157,10 +166,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "verify":
         dots = dotfiles_status(Path.home())
         res = checks(["git", "python"], probe.inventory(), probe.detect(), probe.android_sdk())
-        doc = {"dotfiles": dots, "checks": res}
-        _emit(doc, args.json, "".join(f"{d['entry']:12} {d['state']}\n" for d in dots)
-              + "".join(f"[{r['status']:4}] {r['check']}: {r['detail']}\n" for r in res))
-        return 1 if any(r["status"] == "FAIL" for r in res) else 0
+        # Strict: every managed dotfile must be linked to this repository and every required tool present (F124).
+        verified = not any(d["status"] == "FAIL" for d in dots) and not any(r["status"] == "FAIL" for r in res)
+        doc = {"contract": "blux10k.verify", "verified": verified, "dotfiles": dots, "checks": res}
+        _emit(doc, args.json, "".join(f"[{d['status']:4}] {d['entry']}: {d['state']}\n" for d in dots)
+              + "".join(f"[{r['status']:4}] {r['check']}: {r['detail']}\n" for r in res)
+              + ("verified\n" if verified else "not verified: run `blux10k bootstrap` to see how to link the dotfiles\n"))
+        return 0 if verified else 1
     if args.cmd in ("report", "doctor"):
         doc = report()
         if args.cmd == "doctor" and not args.json:

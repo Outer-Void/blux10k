@@ -8,9 +8,9 @@ blux10k (version **3.0.0**: `VERSION` and `bin/blux10k --version`) is a stabiliz
 bin/blux10k detect              # OS, architecture, libc (glibc/bionic), Termux, PRoot, container, WSL
 bin/blux10k inventory           # Python, pip, Node, npm, JDK, Gradle, adb, git, zsh, Docker, uv, gh, rustc
 bin/blux10k check android jdk   # groups: python node jdk gradle android termux docker git
-bin/blux10k verify              # managed dotfiles + required tools
+bin/blux10k verify              # strict: exit 0 only if every managed dotfile is linked and required tools exist
 bin/blux10k report --json       # full diagnostic report (contract blux10k.report)
-bin/blux10k doctor              # verdict: exit 0 healthy, 1 problems
+bin/blux10k doctor              # tool verdict: exit 0 healthy, 1 problems (dotfiles shown, not judged)
 bin/blux10k bootstrap           # shows the plan; changes nothing without --apply
 ```
 
